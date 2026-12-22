@@ -425,6 +425,12 @@
                     <a href="#webhooks-webhook-endpoints" class="toc-h2 toc-link" data-title="Webhook Endpoints">Webhook Endpoints</a>
                   </li>
                   <li>
+                    <a href="#webhooks-webhook-deliveries" class="toc-h2 toc-link" data-title="Webhook Deliveries">Webhook Deliveries</a>
+                  </li>
+                  <li>
+                    <a href="#webhooks-verifying-webhooks" class="toc-h2 toc-link" data-title="Verifying Webhooks">Verifying Webhooks</a>
+                  </li>
+                  <li>
                     <a href="#webhooks-webhook-events" class="toc-h2 toc-link" data-title="Webhook Events">Webhook Events</a>
                   </li>
               </ul>
@@ -1709,6 +1715,200 @@ The <code>video_url</code> will return as <code>null</code> here because this pr
 <p>Rotor needs to know where to send events. You can register multiple webhooks with Rotor by emailing engineering@rotorvideos.com.</p>
 
 <p>You will need to provide the publicly accessible HTTPS URL to your webhook endpoint, and select the type of events you’re receiving in your endpoint.</p>
+
+<p>New endpoints are created with a signing secret, so every delivery to them is signed. See
+<a href="#webhooks-verifying-webhooks">Verifying Webhooks</a> for how to check the signature, and how to turn signing on for an older endpoint.</p>
+<h2 id='webhooks-webhook-deliveries'>Webhook Deliveries</h2>
+<blockquote>
+<p><strong>Every webhook body has this structure:</strong></p>
+</blockquote>
+<div class="highlight"><pre class="highlight json tab-json"><code><span class="p">{</span><span class="w">
+  </span><span class="nl">"event"</span><span class="p">:</span><span class="w"> </span><span class="s2">"order.finalized"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"uuid"</span><span class="p">:</span><span class="w"> </span><span class="s2">"8997ae3c-1d9f-4421-9064-c2a8ab386fa0"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"payload"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w">
+</span><span class="p">}</span><span class="w">
+</span></code></pre></div>
+<p>Rotor sends each webhook as an HTTPS <code>POST</code> with a JSON body:</p>
+
+<table><thead>
+<tr>
+<th>Field</th>
+<th>Description</th>
+</tr>
+</thead><tbody>
+<tr>
+<td>event</td>
+<td>The name of the event</td>
+</tr>
+<tr>
+<td>uuid</td>
+<td>Identifies this delivery. It stays the same when Rotor retries the delivery</td>
+</tr>
+<tr>
+<td>payload</td>
+<td>The data for the event, described under <a href="#webhooks-webhook-events">Webhook Events</a></td>
+</tr>
+</tbody></table>
+
+<p>Respond with a <code>2xx</code> status within 30 seconds to accept a delivery. What happens otherwise depends on the failure:</p>
+
+<table><thead>
+<tr>
+<th>Your endpoint</th>
+<th>Rotor</th>
+</tr>
+</thead><tbody>
+<tr>
+<td>Responds with any other status, or has a TLS error</td>
+<td>Retries up to 10 times, at increasing intervals, over about a day and a half</td>
+</tr>
+<tr>
+<td>Takes longer than 30 seconds</td>
+<td>Does not retry</td>
+</tr>
+<tr>
+<td>Cannot be connected to</td>
+<td>Does not retry, and disables the endpoint</td>
+</tr>
+</tbody></table>
+
+<p>A disabled endpoint receives nothing, including retries, until you enable it again on the Webhooks page of the
+<a href="https://rotorvideos.com/partners">Partner Dashboard</a>. Events that occur while it is disabled are not sent later.</p>
+<h2 id='webhooks-verifying-webhooks'>Verifying Webhooks</h2>
+<blockquote>
+<p><strong>A signed delivery:</strong></p>
+</blockquote>
+<div class="highlight"><pre class="highlight http tab-http"><code><span class="nf">POST</span> <span class="nn">/your/webhook/endpoint</span> <span class="k">HTTP</span><span class="o">/</span><span class="m">1.1</span>
+<span class="na">Content-Type</span><span class="p">:</span> <span class="s">application/json</span>
+<span class="na">User-Agent</span><span class="p">:</span> <span class="s">rotor_webhooks/1.0</span>
+<span class="na">X-Rotor-Timestamp</span><span class="p">:</span> <span class="s">1798000000</span>
+<span class="na">X-Rotor-Signature</span><span class="p">:</span> <span class="s">v1=56e54b1e98d18cf3eff8ea54f61fb16931bd48ccc1cfcce88d3640ae6dd4d5cc</span>
+
+<span class="p">{</span><span class="nl">"event"</span><span class="p">:</span><span class="s2">"rotor.test"</span><span class="p">,</span><span class="nl">"uuid"</span><span class="p">:</span><span class="s2">"8997ae3c-1d9f-4421-9064-c2a8ab386fa0"</span><span class="p">,</span><span class="nl">"payload"</span><span class="p">:{}}</span><span class="w">
+</span></code></pre></div>
+<blockquote>
+<p><strong>Verify in Ruby (Rails):</strong></p>
+</blockquote>
+<div class="highlight"><pre class="highlight ruby tab-ruby"><code><span class="nb">require</span> <span class="s1">'openssl'</span>
+
+<span class="c1"># body must be the raw request body, before any JSON parsing.</span>
+<span class="n">timestamp</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="nf">headers</span><span class="p">[</span><span class="s1">'X-Rotor-Timestamp'</span><span class="p">].</span><span class="nf">to_s</span>
+<span class="n">signature</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="nf">headers</span><span class="p">[</span><span class="s1">'X-Rotor-Signature'</span><span class="p">].</span><span class="nf">to_s</span>
+<span class="n">body</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="nf">raw_post</span>
+
+<span class="n">valid</span> <span class="o">=</span> <span class="kp">false</span>
+<span class="k">if</span> <span class="n">timestamp</span><span class="p">.</span><span class="nf">match?</span><span class="p">(</span><span class="sr">/\A[0-9]{1,15}\z/</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="n">signature</span><span class="p">.</span><span class="nf">match?</span><span class="p">(</span><span class="sr">/\Av1=[0-9a-f]{64}\z/</span><span class="p">)</span>
+  <span class="n">expected</span> <span class="o">=</span> <span class="s2">"v1=</span><span class="si">#{</span><span class="no">OpenSSL</span><span class="o">::</span><span class="no">HMAC</span><span class="p">.</span><span class="nf">hexdigest</span><span class="p">(</span><span class="s1">'SHA256'</span><span class="p">,</span> <span class="no">ENV</span><span class="p">.</span><span class="nf">fetch</span><span class="p">(</span><span class="s1">'ROTOR_WEBHOOK_SECRET'</span><span class="p">),</span> <span class="s2">"</span><span class="si">#{</span><span class="n">timestamp</span><span class="si">}</span><span class="s2">.</span><span class="si">#{</span><span class="n">body</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span>
+  <span class="n">fresh</span> <span class="o">=</span> <span class="p">(</span><span class="no">Time</span><span class="p">.</span><span class="nf">now</span><span class="p">.</span><span class="nf">to_i</span> <span class="o">-</span> <span class="n">timestamp</span><span class="p">.</span><span class="nf">to_i</span><span class="p">).</span><span class="nf">abs</span> <span class="o">&lt;=</span> <span class="mi">300</span>
+  <span class="n">valid</span> <span class="o">=</span> <span class="n">fresh</span> <span class="o">&amp;&amp;</span> <span class="no">OpenSSL</span><span class="p">.</span><span class="nf">secure_compare</span><span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">signature</span><span class="p">)</span>
+<span class="k">end</span>
+</code></pre></div>
+<blockquote>
+<p><strong>Verify in Node.js (Express):</strong></p>
+</blockquote>
+<div class="highlight"><pre class="highlight javascript tab-javascript"><code><span class="kd">const</span> <span class="nx">crypto</span> <span class="o">=</span> <span class="nx">require</span><span class="p">(</span><span class="dl">'</span><span class="s1">crypto</span><span class="dl">'</span><span class="p">);</span>
+
+<span class="c1">// Register the route with express.raw({ type: 'application/json' }), so that</span>
+<span class="c1">// req.body is the raw request body (a Buffer), before any JSON parsing.</span>
+<span class="kd">const</span> <span class="nx">rawBody</span> <span class="o">=</span> <span class="nx">req</span><span class="p">.</span><span class="nx">body</span><span class="p">;</span>
+<span class="kd">const</span> <span class="nx">timestamp</span> <span class="o">=</span> <span class="nx">req</span><span class="p">.</span><span class="kd">get</span><span class="p">(</span><span class="dl">'</span><span class="s1">X-Rotor-Timestamp</span><span class="dl">'</span><span class="p">)</span> <span class="o">||</span> <span class="dl">''</span><span class="p">;</span>
+<span class="kd">const</span> <span class="nx">signature</span> <span class="o">=</span> <span class="nx">req</span><span class="p">.</span><span class="kd">get</span><span class="p">(</span><span class="dl">'</span><span class="s1">X-Rotor-Signature</span><span class="dl">'</span><span class="p">)</span> <span class="o">||</span> <span class="dl">''</span><span class="p">;</span>
+
+<span class="kd">let</span> <span class="nx">valid</span> <span class="o">=</span> <span class="kc">false</span><span class="p">;</span>
+<span class="k">if</span> <span class="p">(</span><span class="sr">/^</span><span class="se">[</span><span class="sr">0-9</span><span class="se">]{1,15}</span><span class="sr">$/</span><span class="p">.</span><span class="nx">test</span><span class="p">(</span><span class="nx">timestamp</span><span class="p">)</span> <span class="o">&amp;&amp;</span> <span class="sr">/^v1=</span><span class="se">[</span><span class="sr">0-9a-f</span><span class="se">]{64}</span><span class="sr">$/</span><span class="p">.</span><span class="nx">test</span><span class="p">(</span><span class="nx">signature</span><span class="p">))</span> <span class="p">{</span>
+  <span class="kd">const</span> <span class="nx">expected</span> <span class="o">=</span> <span class="dl">'</span><span class="s1">v1=</span><span class="dl">'</span> <span class="o">+</span> <span class="nx">crypto</span><span class="p">.</span><span class="nx">createHmac</span><span class="p">(</span><span class="dl">'</span><span class="s1">sha256</span><span class="dl">'</span><span class="p">,</span> <span class="nx">process</span><span class="p">.</span><span class="nx">env</span><span class="p">.</span><span class="nx">ROTOR_WEBHOOK_SECRET</span><span class="p">)</span>
+    <span class="p">.</span><span class="nx">update</span><span class="p">(</span><span class="s2">`</span><span class="p">${</span><span class="nx">timestamp</span><span class="p">}</span><span class="s2">.`</span><span class="p">).</span><span class="nx">update</span><span class="p">(</span><span class="nx">rawBody</span><span class="p">).</span><span class="nx">digest</span><span class="p">(</span><span class="dl">'</span><span class="s1">hex</span><span class="dl">'</span><span class="p">);</span>
+  <span class="kd">const</span> <span class="nx">fresh</span> <span class="o">=</span> <span class="nb">Math</span><span class="p">.</span><span class="nx">abs</span><span class="p">(</span><span class="nb">Date</span><span class="p">.</span><span class="nx">now</span><span class="p">()</span> <span class="o">/</span> <span class="mi">1000</span> <span class="o">-</span> <span class="nb">Number</span><span class="p">(</span><span class="nx">timestamp</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mi">300</span><span class="p">;</span>
+  <span class="nx">valid</span> <span class="o">=</span> <span class="nx">fresh</span> <span class="o">&amp;&amp;</span> <span class="nx">crypto</span><span class="p">.</span><span class="nx">timingSafeEqual</span><span class="p">(</span><span class="nx">Buffer</span><span class="p">.</span><span class="k">from</span><span class="p">(</span><span class="nx">signature</span><span class="p">),</span> <span class="nx">Buffer</span><span class="p">.</span><span class="k">from</span><span class="p">(</span><span class="nx">expected</span><span class="p">));</span>
+<span class="p">}</span>
+</code></pre></div>
+<blockquote>
+<p><strong>Verify in Python (Flask):</strong></p>
+</blockquote>
+<div class="highlight"><pre class="highlight python tab-python"><code><span class="kn">import</span> <span class="nn">hashlib</span><span class="p">,</span> <span class="n">hmac</span><span class="p">,</span> <span class="n">os</span><span class="p">,</span> <span class="n">re</span><span class="p">,</span> <span class="n">time</span>
+
+<span class="c1"># raw_body must be the raw request body (bytes), before any JSON parsing.
+</span><span class="n">raw_body</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="n">get_data</span><span class="p">()</span>
+<span class="n">timestamp</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="n">headers</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="s">'X-Rotor-Timestamp'</span><span class="p">,</span> <span class="s">''</span><span class="p">)</span>
+<span class="n">signature</span> <span class="o">=</span> <span class="n">request</span><span class="p">.</span><span class="n">headers</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="s">'X-Rotor-Signature'</span><span class="p">,</span> <span class="s">''</span><span class="p">)</span>
+
+<span class="n">valid</span> <span class="o">=</span> <span class="bp">False</span>
+<span class="k">if</span> <span class="n">re</span><span class="p">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="sa">r</span><span class="s">'[0-9]{1,15}'</span><span class="p">,</span> <span class="n">timestamp</span><span class="p">)</span> <span class="ow">and</span> <span class="n">re</span><span class="p">.</span><span class="n">fullmatch</span><span class="p">(</span><span class="sa">r</span><span class="s">'v1=[0-9a-f]{64}'</span><span class="p">,</span> <span class="n">signature</span><span class="p">):</span>
+    <span class="n">expected</span> <span class="o">=</span> <span class="s">'v1='</span> <span class="o">+</span> <span class="n">hmac</span><span class="p">.</span><span class="n">new</span><span class="p">(</span><span class="n">os</span><span class="p">.</span><span class="n">environ</span><span class="p">[</span><span class="s">'ROTOR_WEBHOOK_SECRET'</span><span class="p">].</span><span class="n">encode</span><span class="p">(),</span>
+                                <span class="n">timestamp</span><span class="p">.</span><span class="n">encode</span><span class="p">()</span> <span class="o">+</span> <span class="sa">b</span><span class="s">'.'</span> <span class="o">+</span> <span class="n">raw_body</span><span class="p">,</span> <span class="n">hashlib</span><span class="p">.</span><span class="n">sha256</span><span class="p">).</span><span class="n">hexdigest</span><span class="p">()</span>
+    <span class="n">fresh</span> <span class="o">=</span> <span class="nb">abs</span><span class="p">(</span><span class="n">time</span><span class="p">.</span><span class="n">time</span><span class="p">()</span> <span class="o">-</span> <span class="nb">int</span><span class="p">(</span><span class="n">timestamp</span><span class="p">))</span> <span class="o">&lt;=</span> <span class="mi">300</span>
+    <span class="n">valid</span> <span class="o">=</span> <span class="n">fresh</span> <span class="ow">and</span> <span class="n">hmac</span><span class="p">.</span><span class="n">compare_digest</span><span class="p">(</span><span class="n">expected</span><span class="p">,</span> <span class="n">signature</span><span class="p">)</span>
+</code></pre></div>
+<p>Your endpoint is publicly accessible, so anyone who learns its URL can send requests to it. Verify the signature to
+confirm that a delivery came from Rotor and was not changed on the way, and check the timestamp to reject old deliveries
+that someone is replaying.</p>
+
+<p>A signed delivery carries two extra headers:</p>
+
+<table><thead>
+<tr>
+<th>Header</th>
+<th>Description</th>
+</tr>
+</thead><tbody>
+<tr>
+<td>X-Rotor-Timestamp</td>
+<td>When Rotor sent this attempt, in Unix seconds</td>
+</tr>
+<tr>
+<td>X-Rotor-Signature</td>
+<td>The signature version, <code>v1</code>, then <code>=</code>, then the signature as 64 lowercase hex characters</td>
+</tr>
+</tbody></table>
+
+<p>To verify a delivery:</p>
+
+<ol>
+<li>Read the raw request body, before any JSON parsing.</li>
+<li>Join the <code>X-Rotor-Timestamp</code> value, a full stop (<code>.</code>) and the raw body.</li>
+<li>Compute the HMAC-SHA256 of that string as lowercase hex, using your signing secret as the key. Use the secret exactly
+as shown in the Partner Dashboard, as text: do not hex-decode it.</li>
+<li>Compare <code>v1=</code> followed by your result with <code>X-Rotor-Signature</code>, using a constant-time comparison.</li>
+<li>Reject the delivery if the signatures differ, if either header is missing, or if the timestamp is more than five
+minutes from your clock.</li>
+</ol>
+
+<aside class="warning">
+Verify the body exactly as you received it. Parsing the JSON and serializing it again can change the whitespace, key order
+or escaping, and the signature will no longer match.
+</aside>
+
+<p>Rotor signs each retry again with a new timestamp, so a genuine retry passes the five-minute check. To handle a delivery
+only once, including one replayed within those five minutes, store the <code>uuid</code> of each delivery you process and ignore any
+you have already seen.</p>
+<h3 id='webhooks-verifying-webhooks-check-your-implementation'>Check your implementation</h3>
+<p>The signed delivery shown alongside uses this example secret:</p>
+
+<p><code>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code></p>
+
+<p>Your code should compute the same signature from it. The body is a single line with no trailing newline. The timestamp is
+fixed, so skip the five-minute check for this test.</p>
+<h3 id='webhooks-verifying-webhooks-your-signing-secret'>Your signing secret</h3>
+<p>Each endpoint has its own secret. To find it, sign in to the <a href="https://rotorvideos.com/partners">Partner Dashboard</a> as an
+admin of your organization, choose <strong>Webhooks</strong>, then choose the endpoint. The same page lists who generated or rotated
+the secret, and when.</p>
+
+<p>Endpoints registered before signing was introduced are not signed until you choose <strong>Generate secret</strong> on that page.
+Signing only adds headers, so an endpoint that does not verify them keeps working. Start rejecting unsigned deliveries
+only once the endpoint shows as <strong>Signed</strong>.</p>
+
+<aside class="warning">
+Treat the signing secret like a password. Keep it on your server, and never put it in client-side code or source control.
+</aside>
+<h3 id='webhooks-verifying-webhooks-rotate-your-secret'>Rotate your secret</h3>
+<p>Choose <strong>Rotate secret</strong> if your secret may have been exposed. The new secret replaces the old one immediately, and Rotor
+never signs with both, so update your endpoint straight away.</p>
+
+<p>Until you do, verification fails. Respond to those deliveries with a non-<code>2xx</code> status, such as <code>401</code>, and Rotor will retry
+them, signed with the new secret.</p>
+<h3 id='webhooks-verifying-webhooks-send-a-test-webhook'>Send a test webhook</h3>
+<p>Choose <strong>Test</strong> beside an endpoint on the Webhooks page to send it a <code>rotor.test</code> event with an empty <code>payload</code>. Only
+endpoints subscribed to <code>rotor.test</code>, or to all events, receive it.</p>
 <h2 id='webhooks-webhook-events'>Webhook Events</h2>
 <p>Rotor API will fire webhooks for the following events:</p>
 <h3 id='webhooks-webhook-events-event-order-finalized'>Event: <code>order.finalized</code></h3>
@@ -1716,10 +1916,8 @@ The <code>video_url</code> will return as <code>null</code> here because this pr
 <p><strong>An example webhook payload for <code>order.finalized</code></strong></p>
 </blockquote>
 <div class="highlight"><pre class="highlight json tab-json"><code><span class="p">{</span><span class="w">
-  </span><span class="nl">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"8997ae3c-1d9f-4421-9064-c2a8ab386fa0"</span><span class="p">,</span><span class="w">
   </span><span class="nl">"event"</span><span class="p">:</span><span class="w"> </span><span class="s2">"order.finalized"</span><span class="p">,</span><span class="w">
-  </span><span class="nl">"created_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2023-02-13 13:09:42.654463"</span><span class="p">,</span><span class="w">
-  </span><span class="nl">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"order"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"uuid"</span><span class="p">:</span><span class="w"> </span><span class="s2">"8997ae3c-1d9f-4421-9064-c2a8ab386fa0"</span><span class="p">,</span><span class="w">
   </span><span class="nl">"payload"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
     </span><span class="nl">"data"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w">
       </span><span class="nl">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"49951b56-96ca-4bea-8cdb-c6875b33ce72"</span><span class="p">,</span><span class="w">
